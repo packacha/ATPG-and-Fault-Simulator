@@ -1,7 +1,21 @@
 cmake_minimum_required(VERSION 3.10)
 project(Phase4)
-
-add_executable(simulator main.cpp)
 set(CMAKE_CXX_FLAGS "-std=c++11")
 
 # Here, create an executable file named 'simulator'
+add_executable(simulator
+    main.cpp
+    circuit.cpp
+    simulator.cpp
+    io.cpp
+    LOGICSIM.cpp
+    RTPG.cpp
+    RFL.cpp
+    DFS.cpp
+    PFS.cpp
+    TPFC.cpp
+    SCOAP.cpp
+    DALG.cpp
+    PODEM.cpp
+    TPG.cpp
+)

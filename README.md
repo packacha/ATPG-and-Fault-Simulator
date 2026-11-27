@@ -14,13 +14,28 @@ make
 ./simulator
 ```
 
-## RTP-v1 Command Usage
+## Simulator Seed
 ```
-TPG atpg-v1 75 <pfs/dfs> atpg_tp_cktname.txt fc_report_cktname.txt
+./simulator [seed]
 ```
-## RTP-v3 Command Usage
+`seed` defaults to 658. It sets TPG's random target-fault order
+
+## TPG Baseline Command Usage
 ```
-TPG atpg-v3 75 <pfs/dfs> atpg_tp_cktname.txt fc_report_cktname.txt
+TPG <DALG/PODEM> <output-tp-file>
+```
+- Processes faults in random order, skipping detected ones; uses base DALG/PODEM without SCOAP/level ordering
+- Fills X with 0 and uses PFS fault dropping; saves only patterns detecting new faults
+- Keeps faults when ATPG finds no pattern
+- Reports FC, remaining faults, no-pattern calls, missed targets and runtime
+
+Standalone DALG/PODEM commands retain Phase 3 behavior
+
+```
+./simulator 658
+READ ../ckts/c17.ckt
+TPG PODEM c17_podem.tp
+QUIT
 ```
 
 ## Testing
