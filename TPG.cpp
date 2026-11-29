@@ -15,6 +15,7 @@
 #include "TPG.h"
 #include "commands.h"
 #include "io.h"
+#include "FAULT_ORDER.h"
 
 using namespace std;
 
@@ -26,17 +27,41 @@ mt19937& tpg_rng() {
 void tpg_seed(unsigned seed) { tpg_rng().seed(seed); }
 
 bool parseTpgArgs(const vector<string>& args, TpgOptions& o) {
-    if (args.size() != 2) {
-        cout << "Usage: TPG <DALG|PODEM> <output-tp-file>\n";
+    o = TpgOptions{};
+    vector<string> positional;
+
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "-fl") {
+            if (i + 1 >= args.size()) {
+                cout << "TPG: -fl requires a mode (default|rfl|scoap_hard|scoap_easy|level_high|level_low)\n";
+                return false;
+            }
+            o.fl_order = args[++i];
+            transform(o.fl_order.begin(), o.fl_order.end(), o.fl_order.begin(), ::tolower);
+            if (o.fl_order != "default" && o.fl_order != "rfl" &&
+                o.fl_order != "scoap_hard" && o.fl_order != "scoap_easy" &&
+                o.fl_order != "level_high" && o.fl_order != "level_low") {
+                cout << "TPG: invalid -fl mode '" << o.fl_order << "'\n";
+                return false;
+            }
+        } 
+        else {
+            positional.push_back(args[i]);
+        }
+    }
+    
+    if (positional.size() != 2) {
+        cout << "Usage: TPG [-fl <default|rfl|scoap_hard|scoap_easy|level_high|level_low>] <DALG|PODEM> <output-tp-file>\n";
         return false;
     }
-    o.alg = args[0];
+    
+    o.alg = positional[0];
     transform(o.alg.begin(), o.alg.end(), o.alg.begin(), ::toupper);
     if (o.alg != "DALG" && o.alg != "PODEM") {
         cout << "TPG: algorithm must be DALG or PODEM\n";
         return false;
     }
-    o.out_file = args[1];
+    o.out_file = positional[1];
     return true;
 }
 
@@ -55,13 +80,8 @@ bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
     if (ckt.node_ids.empty()) return fail("no circuit loaded");
     auto t0 = chrono::steady_clock::now();
 
-    // FL: all single stuck-at faults not detected yet; targets in random order
-    vector<Fault> order;
-    for (int id : ckt.node_ids) {
-        order.push_back({id, 0});
-        order.push_back({id, 1});
-    }
-    shuffle(order.begin(), order.end(), tpg_rng());
+    // FL: all single stuck-at faults ordered by selected fault-ordering heuristic
+    vector<Fault> order = order_fault_list(ckt, o);
     set<Fault> fl(order.begin(), order.end());
 
     vector<vector<int>> tps;

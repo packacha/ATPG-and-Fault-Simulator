@@ -11,8 +11,9 @@
 // Everything the TPG command line can set.
 // Defaults = the baseline (vanilla) TPG.
 struct TpgOptions {
-    std::string alg = "PODEM";   // DALG | PODEM
-    std::string out_file;        // output test-pattern file
+    std::string alg = "PODEM";          // DALG | PODEM
+    std::string out_file;               // output test-pattern file
+    std::string fl_order = "default";   // default | rfl | scoap_hard | scoap_easy | level_high | level_low
 };
 
 // Parses the tokens after "TPG":  TPG <DALG|PODEM> <output-tp-file>

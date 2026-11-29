@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 project(Phase4)
-set(CMAKE_CXX_FLAGS "-std=c++11")
+set(CMAKE_CXX_FLAGS "-std=c++11 -O2")
 
 # Here, create an executable file named 'simulator'
 add_executable(simulator
@@ -17,5 +17,6 @@ add_executable(simulator
     SCOAP.cpp
     DALG.cpp
     PODEM.cpp
+    FAULT_ORDER.cpp
     TPG.cpp
 )

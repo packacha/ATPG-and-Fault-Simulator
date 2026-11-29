@@ -5,12 +5,15 @@
 #include <vector>
 #include "circuit.h"
 #include "atpg_types.h"
+#include "io.h"
 
 bool cmdLogicSim(Circuit& ckt, const std::string& inFile, const std::string& outFile);
 bool cmdRTPG(Circuit& ckt, int count, char mode, const std::string& outFile);
 
 
 bool cmdRFL(Circuit& ckt, const std::string& outFile);
+std::vector<Fault> computeRFL(const Circuit& ckt);
+
 bool cmdDFS(Circuit& ckt, const std::string& tpFile, const std::string& outFile);
 
 

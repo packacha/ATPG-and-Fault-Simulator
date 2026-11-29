@@ -38,6 +38,20 @@ TPG PODEM c17_podem.tp
 QUIT
 ```
 
+### Fault Ordering Options (`-fl`)
+Controls the target fault selection order in `TPG`:
+- `default` (default when `-fl` is omitted): Uniform random order using the simulator RNG seed.
+- `rfl`: **Fault Order 1** — Prioritizes collapsed RFL checkpoint faults (Primary Inputs and Fanout Branches) first, followed by remaining internal faults.
+- `scoap_hard`: **Fault Order 2a** — Orders target faults in descending order of SCOAP detection cost (`CC1 + CO` for s-a-0, `CC0 + CO` for s-a-1).
+- `scoap_easy`: **Fault Order 2b** — Orders target faults in ascending order of SCOAP detection cost.
+- `level_high` / `level_low`: **Fault Order 2c** — Orders target faults by descending (PO-first) or ascending (PI-first) topological level.
+
+Example:
+```text
+TPG -fl rfl PODEM output.tp
+TPG -fl scoap_hard PODEM output.tp
+```
+
 ## Testing
 You can test your code with simple test cases provided for you. 
 ```
