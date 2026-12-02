@@ -8,12 +8,23 @@
 #include <vector>
 #include "circuit.h"
 
+// ATPG heuristic settings (Member 2)
+enum class DfMode { BASE, NL, NH, LH, CC };   // -df base|nl|nh|lh|cc
+enum class JfMode { BASE, V0, CLASSIC };      // -jf base|v0 (CLASSIC = Phase 3 DALG/PODEM commands)
+enum class XFill { ZERO, ONE, RANDOM };       // -xf 0|1|r
+
 // Everything the TPG command line can set.
 // Defaults = the baseline (vanilla) TPG.
 struct TpgOptions {
     std::string alg = "PODEM";          // DALG | PODEM
     std::string out_file;               // output test-pattern file
     std::string fl_order = "default";   // default | rfl | scoap_hard | scoap_easy | level_high | level_low
+
+    DfMode df = DfMode::BASE;
+    JfMode jf = JfMode::BASE;
+    XFill xfill = XFill::ZERO;
+    long backtrack_limit = 10000;   // -bt, per fault, 0 = unlimited
+    double time_limit_ms = 0;       // -tl, per fault, 0 = unlimited
 };
 
 // Parses the tokens after "TPG":  TPG <DALG|PODEM> <output-tp-file>

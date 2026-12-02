@@ -3,48 +3,64 @@
 // Each line keeps a (good, faulty) value pair; D = (1,0), D_BAR = (0,1)
 // Flow: activate fault -> D-drive -> justification
 // Writes PI values (0/1/x) on success, or an empty file if the fault is redundant
-
+//
+// Phase 4: heuristics come from TpgOptions (TPG.h)
+//   -df base|nl|nh|lh|cc  order in which D-frontier gates are tried
+//   -jf base|v0           which X input justifies a gate (v0: lowest SCOAP CC)
+//   -bt / -tl             backtrack / time limits per fault
+ 
 #include "commands.h"
 #include "io.h"
 #include "atpg_types.h"
-
+#include "TPG.h"
+ 
 #include <algorithm>
+#include <chrono>
+#include <queue>
 #include <iostream>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
+ 
 namespace {
-
+ 
 const uint8_t V0 = 0;
 const uint8_t V1 = 1;
 const uint8_t VX = 2;
-
+ 
 const int GOOD = 0;
 const int FAULT = 1;
-
+ 
 class DAlgorithm {
 public:
-    // heuristic = false: base mode, every choice in fixed node/fanin order
-    DAlgorithm(const Circuit& ckt, int fault_node, int fault_val, bool heuristic = true)
-        : ckt_(ckt), sa_(fault_val), heur_(heuristic) {
+    DAlgorithm(const Circuit& ckt, int fault_node, int fault_val, const TpgOptions& opt)
+        : ckt_(ckt), sa_(fault_val), df_(opt.df), jf_(opt.jf),
+          bt_limit_(opt.backtrack_limit) {
         build();
         fsite_ = idx_.count(fault_node) ? idx_[fault_node] : -1;
+        if (opt.time_limit_ms > 0) {
+            use_deadline_ = true;
+            deadline_ = std::chrono::steady_clock::now() +
+                        std::chrono::microseconds(static_cast<long long>(opt.time_limit_ms * 1000));
+        }
     }
-
+ 
+    long backtracks() const { return backtracks_; }
+    bool aborted() const { return aborted_; }
+ 
     bool validFault() const { return fsite_ >= 0 && (sa_ == 0 || sa_ == 1); }
-
+ 
     // Runs the D-algorithm, true if a test was found
     bool run() {
         markFaultCone();
-        if (heur_) loadScoap();
-
+        if (df_ == DfMode::CC || jf_ != JfMode::BASE) loadScoap();
+ 
         // Fault activation: good value = !sa, faulty value = sa
         if (!assign(fsite_, GOOD, static_cast<uint8_t>(1 - sa_))) return false;
         if (!assign(fsite_, FAULT, static_cast<uint8_t>(sa_))) return false;
         return dalg();
     }
-
+ 
     // Return PI test values (0/1/x) in pi_ids order
     std::vector<Logic5> piValues() const {
         std::vector<Logic5> out;
@@ -55,32 +71,38 @@ public:
         }
         return out;
     }
-
+ 
 private:
     const Circuit& ckt_;
     int sa_;
-    bool heur_;
+    DfMode df_;
+    JfMode jf_;
+    long bt_limit_;                 // 0 = unlimited
+    long backtracks_ = 0;
+    bool aborted_ = false;
+    bool use_deadline_ = false;
+    std::chrono::steady_clock::time_point deadline_;
     int fsite_ = -1;
     int n_ = 0;
-
+ 
     std::unordered_map<int, int> idx_;
     std::vector<int> gtype_; // Gate Type
     std::vector<int> level_;
     std::vector<char> is_pi_, is_po_, in_cone_;
     std::vector<std::vector<int>> fin_, fout_;
-
+ 
     std::vector<uint8_t> val_[2]; // [GOOD/FAULT][node]
     std::vector<int> trail_; // assigned vars (node*2 + circuit)
     std::vector<int> pending_; // imply queue
-
+ 
     bool has_scoap_ = false;
     std::vector<int> cc0_, cc1_, co_;
-
+ 
     // ---- setup
     void build() {
         n_ = static_cast<int>(ckt_.node_ids.size());
         for (int i = 0; i < n_; ++i) idx_[ckt_.node_ids[i]] = i;
-
+ 
         gtype_.assign(n_, G_IPT);
         level_.assign(n_, 0);
         is_pi_.assign(n_, 0);
@@ -90,11 +112,10 @@ private:
         fout_.assign(n_, std::vector<int>());
         val_[GOOD].assign(n_, VX);
         val_[FAULT].assign(n_, VX);
-
+ 
         for (int i = 0; i < n_; ++i) {
             const Node& nd = ckt_.nodes.at(ckt_.node_ids[i]);
             gtype_[i] = static_cast<int>(nd.gate_type);
-            level_[i] = nd.level;
             is_pi_[i] = (nd.node_type == NodeType::PI);
             for (int f : nd.fanin_ids) {
                 auto it = idx_.find(f);
@@ -109,8 +130,36 @@ private:
             auto it = idx_.find(id);
             if (it != idx_.end()) is_po_[it->second] = 1;
         }
+        computeLevels();
     }
-
+ 
+    // Levels computed here (branch = stem level, gate = max fanin + 1), so
+    // -df lh works even if LEV was never run
+    void computeLevels() {
+        std::vector<int> deg(n_);
+        std::queue<int> q;
+        for (int i = 0; i < n_; ++i) {
+            deg[i] = static_cast<int>(fin_[i].size());
+            if (deg[i] == 0) q.push(i);
+        }
+        while (!q.empty()) {
+            int u = q.front();
+            q.pop();
+            int m = 0;
+            for (int k : fin_[u]) m = std::max(m, level_[k]);
+            level_[u] = fin_[u].empty() ? 0 : (gtype_[u] == G_BRCH ? m : m + 1);
+            for (int v : fout_[u])
+                if (--deg[v] == 0) q.push(v);
+        }
+    }
+ 
+    // Backtrack / time limits; once hit, every dalg() call returns false
+    bool hitLimit() {
+        if (bt_limit_ > 0 && backtracks_ > bt_limit_) aborted_ = true;
+        if (use_deadline_ && std::chrono::steady_clock::now() > deadline_) aborted_ = true;
+        return aborted_;
+    }
+ 
     void markFaultCone() {
         std::vector<int> stack(1, fsite_);
         in_cone_[fsite_] = 1;
@@ -125,7 +174,7 @@ private:
             }
         }
     }
-
+ 
     // Uses SCOAP if available; otherwise level ordering
     void loadScoap() {
         std::vector<ScoapMetrics> m = compute_scoap(ckt_);
@@ -144,10 +193,10 @@ private:
         }
         has_scoap_ = (found > 0);
     }
-
+ 
     // ---- 3-valued gate eval
     static uint8_t inv(uint8_t v) { return v == VX ? VX : static_cast<uint8_t>(1 - v); }
-
+ 
     uint8_t evalGate(int n, int c) const {
         const std::vector<int>& in = fin_[n];
         const std::vector<uint8_t>& v = val_[c];
@@ -192,12 +241,12 @@ private:
                 return VX;
         }
     }
-
+ 
     // True if line n's value is not set by its inputs (PI or stuck fault site)
     bool isFreeLine(int n, int c) const {
         return is_pi_[n] || (c == FAULT && n == fsite_);
     }
-
+ 
     // ---- assign / undo
     bool assignOne(int n, int c, uint8_t v) {
         uint8_t& cur = val_[c][n];
@@ -208,14 +257,14 @@ private:
         pending_.push_back(n * 2 + c);
         return true;
     }
-
+ 
     bool assign(int n, int c, uint8_t v) {
         if (!assignOne(n, c, v)) return false;
         // Outside the fault cone the faulty circuit = good circuit
         if (!in_cone_[n]) return assignOne(n, 1 - c, v);
         return true;
     }
-
+ 
     void undo(size_t mark) {
         while (trail_.size() > mark) {
             int var = trail_.back();
@@ -224,18 +273,18 @@ private:
         }
         pending_.clear();
     }
-
+ 
     // ---- implication
     // Forward + Backward
     bool checkGate(int n, int c) {
         if (isFreeLine(n, c)) return true;
-
+ 
         uint8_t o = evalGate(n, c);
         if (o != VX) return assign(n, c, o);  // Forward
-
+ 
         uint8_t out = val_[c][n];
         if (out == VX) return true;
-
+ 
         // Backward: output known but not implied by the inputs
         const std::vector<int>& in = fin_[n];
         const std::vector<uint8_t>& v = val_[c];
@@ -282,7 +331,7 @@ private:
                 return true;
         }
     }
-
+ 
     bool imply_and_check() {
         while (!pending_.empty()) {
             int var = pending_.back();
@@ -298,19 +347,19 @@ private:
         }
         return true;
     }
-
+ 
     // ---- frontiers
     bool isError(int n) const {
         uint8_t g = val_[GOOD][n], f = val_[FAULT][n];
         return g != VX && f != VX && g != f;
     }
-
+ 
     bool errorAtPO() const {
         for (int i = 0; i < n_; ++i)
             if (is_po_[i] && isError(i)) return true;
         return false;
     }
-
+ 
     // Unblocked path from n to a PO?
     bool xPathToPO(int n, std::vector<char>& seen) const {
         if (is_po_[n]) return true;
@@ -323,7 +372,7 @@ private:
         }
         return false;
     }
-
+ 
     // D-frontier
     std::vector<int> dFrontier() const {
         std::vector<int> df;
@@ -343,18 +392,35 @@ private:
             std::vector<char> seen(n_, 0);
             if (xPathToPO(n, seen)) keep.push_back(n);
         }
-        if (!heur_) {
-            // base: keep node order
-        } else if (has_scoap_) {
-            std::stable_sort(keep.begin(), keep.end(),
-                             [this](int a, int b) { return co_[a] < co_[b]; });
-        } else {
-            std::stable_sort(keep.begin(), keep.end(),
-                             [this](int a, int b) { return level_[a] > level_[b]; });
+        switch (df_) {
+            case DfMode::BASE:  // node order
+                break;
+            case DfMode::NL:
+                std::stable_sort(keep.begin(), keep.end(), [this](int a, int b) {
+                    return ckt_.node_ids[a] < ckt_.node_ids[b];
+                });
+                break;
+            case DfMode::NH:
+                std::stable_sort(keep.begin(), keep.end(), [this](int a, int b) {
+                    return ckt_.node_ids[a] > ckt_.node_ids[b];
+                });
+                break;
+            case DfMode::LH:
+                std::stable_sort(keep.begin(), keep.end(),
+                                 [this](int a, int b) { return level_[a] > level_[b]; });
+                break;
+            case DfMode::CC:  // lowest observability (level if SCOAP is missing)
+                if (has_scoap_)
+                    std::stable_sort(keep.begin(), keep.end(),
+                                     [this](int a, int b) { return co_[a] < co_[b]; });
+                else
+                    std::stable_sort(keep.begin(), keep.end(),
+                                     [this](int a, int b) { return level_[a] > level_[b]; });
+                break;
         }
         return keep;
     }
-
+ 
     // J-frontier
     bool pickJ(int& jn, int& jc) const {
         jn = -1;
@@ -363,8 +429,9 @@ private:
                 if (isFreeLine(n, c)) continue;
                 if (c == FAULT && !in_cone_[n]) continue;  // same as GOOD
                 if (val_[c][n] == VX || evalGate(n, c) != VX) continue;
-                // Justify gates closest to the outputs first (base: first found)
-                if (jn < 0 || (heur_ && level_[n] > level_[jn])) {
+                // Phase 3 command: justify gates closest to the outputs first.
+                // Otherwise: first one found.
+                if (jn < 0 || (jf_ == JfMode::CLASSIC && level_[n] > level_[jn])) {
                     jn = n;
                     jc = c;
                 }
@@ -372,12 +439,12 @@ private:
         }
         return jn >= 0;
     }
-
+ 
     int ccOf(int n, uint8_t v) const {
         if (!has_scoap_) return level_[n];
         return v == V0 ? cc0_[n] : cc1_[n];
     }
-
+ 
     // D or D_BAR to try first at gate g (X inputs = non-controlling)
     Logic5 preferredError(int g) const {
         int t = gtype_[g];
@@ -393,11 +460,12 @@ private:
         Logic5 r = eval_gate_l5(t, ins);
         return r == L5_DBAR ? L5_DBAR : L5_D;
     }
-
+ 
     // ---- search
     bool dalg() {
+        if (aborted_ || hitLimit()) return false;
         if (!imply_and_check()) return false;
-
+ 
         // D-drive: push error toward a PO
         if (!errorAtPO()) {
             std::vector<int> df = dFrontier();
@@ -411,24 +479,25 @@ private:
                     if (assign(g, GOOD, gv) && assign(g, FAULT, inv(gv)) && dalg())
                         return true;
                     undo(mark);
+                    ++backtracks_;
                 }
             }
             return false;
         }
-
+ 
         // Line justification
-        int j, c;
+        int j = -1, c = 0;
         if (!pickJ(j, c)) return true;  // done
-
+ 
         int t = gtype_[j];
         std::vector<int> xs;
         for (int k : fin_[j])
             if (val_[c][k] == VX) xs.push_back(k);
-
+ 
         if (t == G_AND || t == G_NAND || t == G_OR || t == G_NOR) {
             // Try each X input as controlling
             uint8_t cv = static_cast<uint8_t>(get_controlling_value(t));
-            if (heur_)  // base: fanin order
+            if (jf_ != JfMode::BASE)  // -jf v0: lowest controllability first; base: fanin order
                 std::stable_sort(xs.begin(), xs.end(), [this, cv](int a, int b) {
                     return ccOf(a, cv) < ccOf(b, cv);
                 });
@@ -439,40 +508,72 @@ private:
                 size_t mark = trail_.size();
                 if (assign(k, c, cv) && dalg()) return true;
                 undo(mark);
+                ++backtracks_;
+                if (aborted_) return false;
                 // Failed -> set non-controlling
                 if (!assign(k, c, inv(cv)) || !imply_and_check()) return false;
             }
             return false;
         }
-
-        // XOR/XNOR: try 0 and 1 on first X input
+ 
+        // XOR/XNOR: try 0 and 1 on one X input
+        // base: first X input, 0 first; classic: first X input, easiest value first;
+        // -jf v0: easiest input, easiest value first
         if (xs.empty()) return false;
         int k = xs.front();
-        uint8_t first = (!heur_ || ccOf(k, V0) <= ccOf(k, V1)) ? V0 : V1;  // base: 0 first
+        if (jf_ == JfMode::V0)
+            for (int x : xs)
+                if (std::min(ccOf(x, V0), ccOf(x, V1)) < std::min(ccOf(k, V0), ccOf(k, V1))) k = x;
+        uint8_t first = (jf_ == JfMode::BASE || ccOf(k, V0) <= ccOf(k, V1)) ? V0 : V1;
         uint8_t order[2] = {first, inv(first)};
         for (uint8_t v : order) {
             size_t mark = trail_.size();
             if (assign(k, c, v) && dalg()) return true;
             undo(mark);
+            ++backtracks_;
         }
         return false;
     }
 };
-
+ 
 }  // namespace
-
+ 
+// Solver entry point for TPG (no file I/O)
+AtpgResult run_dalg(const Circuit& ckt, int target_node, int fault_val, const TpgOptions& opt) {
+    auto t0 = std::chrono::steady_clock::now();
+    AtpgResult res;
+    DAlgorithm dalg(ckt, target_node, fault_val, opt);
+    if (!dalg.validFault()) {
+        std::cerr << "DALG: invalid fault " << target_node << "@" << fault_val << "\n";
+        return res;
+    }
+    res.found = dalg.run();
+    res.aborted = !res.found && dalg.aborted();
+    res.backtracks = dalg.backtracks();
+    if (res.found) res.pattern = dalg.piValues();
+    res.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+}
+ 
+// heuristic = true: Phase 3 behavior (CO-ordered D-frontier, level-ordered J-frontier,
+// easiest-input justification). heuristic = false: base mode.
 bool cmdDALG(const Circuit& ckt, int target_node, int fault_val, const std::string& output_filename,
              bool heuristic) {
-    DAlgorithm dalg(ckt, target_node, fault_val, heuristic);
-    if (!dalg.validFault()) {
+    TpgOptions opt;
+    opt.df = heuristic ? DfMode::CC : DfMode::BASE;
+    opt.jf = heuristic ? JfMode::CLASSIC : JfMode::BASE;
+    opt.backtrack_limit = 0;   // Phase 3 DALG command had no limit
+ 
+    if (ckt.nodes.find(target_node) == ckt.nodes.end() || (fault_val != 0 && fault_val != 1)) {
         std::cout << "DALG: invalid fault " << target_node << "@" << fault_val << "\n";
         return write_atpg_tp_file(output_filename, {}, {}, false);
     }
-
-    bool found = dalg.run();
-    if (!found) {
+ 
+    AtpgResult res = run_dalg(ckt, target_node, fault_val, opt);
+    if (!res.found) {
         // Redundant -> empty file
         return write_atpg_tp_file(output_filename, {}, {}, false);
     }
-    return write_atpg_tp_file(output_filename, ckt.pi_ids, dalg.piValues(), true);
+    return write_atpg_tp_file(output_filename, ckt.pi_ids, res.pattern, true);
 }
+ 

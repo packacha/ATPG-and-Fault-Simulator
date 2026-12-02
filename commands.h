@@ -34,4 +34,18 @@ bool cmdDALG(const Circuit& ckt, int target_node, int fault_val, const std::stri
 bool cmdPODEM(const Circuit& ckt, int target_node, int fault_val, const std::string& output_filename,
               bool heuristic = true);
 
+// Phase 4: ATPG solvers for TPG (no file I/O). Settings come from TpgOptions
+// (-df, -jf, -bt, -tl; see TPG.h).
+struct TpgOptions;
+struct AtpgResult {
+    bool found = false;            // a test pattern is in `pattern`
+    bool aborted = false;          // hit -bt / -tl; fault status unknown
+    long backtracks = 0;
+    double ms = 0;
+    std::vector<Logic5> pattern;   // one value per PI, in ckt.pi_ids order; L5_X = don't care
+};
+// found == false && aborted == false  ->  the fault is redundant
+AtpgResult run_dalg(const Circuit& ckt, int node, int sa, const TpgOptions& opt);
+AtpgResult run_podem(const Circuit& ckt, int node, int sa, const TpgOptions& opt);
+
 #endif

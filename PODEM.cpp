@@ -3,19 +3,16 @@
 #include <unordered_map>
 #include <queue>
 #include <algorithm>
+#include <chrono>
 #include "commands.h"
 #include "circuit.h"
 #include "io.h"
 #include "atpg_types.h"
+#include "TPG.h"
  
 using namespace std;
  
-// Person A's SCOAP (scoap.cpp)
-std::vector<ScoapMetrics> compute_scoap(const Circuit& ckt);
- 
-
 static const int SCOAP_INF = 100000000;     // cap on SCOAP values
-static const long BACKTRACK_LIMIT = 200000; // give up (aborted) past this
  
 static bool isFaultEffect(Logic5 v) { return v == L5_D || v == L5_DBAR; }
  
@@ -26,36 +23,40 @@ static int goodValue(Logic5 v) {
     return -1;
 }
  
-
 struct PodemCircuit {
     int n = 0;
     vector<int> node_id;
     vector<int> gtype;
-    vector<vector<int>> fanin; 
-    vector<vector<int>> fanout;   
+    vector<vector<int>> fanin;
+    vector<vector<int>> fanout;
     vector<char> is_pi, is_po;
-    vector<int> pis;         
-    vector<int> pos;       
-    vector<int> topo;      
-    vector<int> cc0, cc1, co;    
-    bool heur = true;   // false: base mode, no SCOAP ordering (all SCOAP values stay 0)
+    vector<int> pis;
+    vector<int> pos;
+    vector<int> topo;
+    vector<int> level;               // branch = stem level, gate = max(fanin) + 1
+    vector<int> cc0, cc1, co;        // all 0 unless a mode needs SCOAP
+    DfMode df = DfMode::BASE;
+    JfMode jf = JfMode::BASE;
 };
  
 // Search state for one target fault
 struct PodemState {
-    int fault_node = -1;       
-    int fault_sa = 0;        
-    Logic5 site_good = L5_X;     
+    int fault_node = -1;
+    int fault_sa = 0;
+    Logic5 site_good = L5_X;
     vector<Logic5> assign;          // PI assignments (L5_ZERO / L5_ONE / L5_X)
-    vector<Logic5> val;     
-    vector<Logic5> fin_buf;     
-    vector<int> visit_mark;     
+    vector<Logic5> val;
+    vector<Logic5> fin_buf;
+    vector<int> visit_mark;
     int visit_stamp = 0;
     long backtracks = 0;
+    long backtrack_limit = 0;       // 0 = unlimited
+    bool use_deadline = false;
+    chrono::steady_clock::time_point deadline;
     bool aborted = false;
 };
  
-
+ 
 // Circuit setup
 static bool buildPodemCircuit(const Circuit& ckt, PodemCircuit& pc) {
     unordered_map<int, int> idx;
@@ -108,15 +109,24 @@ static bool buildPodemCircuit(const Circuit& ckt, PodemCircuit& pc) {
         cerr << "Error: Circuit has a cycle or unreachable nodes\n";
         return false;
     }
+ 
+    // Levels, computed here so -df lh works even if LEV was never run
+    pc.level.assign(pc.n, 0);
+    for (int v : pc.topo) {
+        if (pc.fanin[v].empty()) continue;
+        int m = 0;
+        for (int u : pc.fanin[v]) m = max(m, pc.level[u]);
+        pc.level[v] = (pc.gtype[v] == G_BRCH) ? m : m + 1;
+    }
     return true;
 }
  
-// Fill CC0 / CC1 / CO from Person A's compute_scoap().
+// Fill CC0 / CC1 / CO from compute_scoap(), only if a mode uses them
 static void loadScoap(const Circuit& ckt, PodemCircuit& pc) {
     pc.cc0.assign(pc.n, 0);
     pc.cc1.assign(pc.n, 0);
     pc.co.assign(pc.n, 0);
-    if (!pc.heur) return;  // base: equal costs -> backtrace takes the first X input
+    if (pc.df != DfMode::CC && pc.jf == JfMode::BASE) return;
  
     unordered_map<int, int> idx;
     for (int i = 0; i < pc.n; ++i) idx[pc.node_id[i]] = i;
@@ -130,7 +140,7 @@ static void loadScoap(const Circuit& ckt, PodemCircuit& pc) {
     }
 }
  
-
+ 
 // 5-valued forward simulation from the current PI assignments
 static void imply(const PodemCircuit& pc, PodemState& st) {
     for (int v : pc.topo) {
@@ -143,14 +153,14 @@ static void imply(const PodemCircuit& pc, PodemState& st) {
             out = eval_gate_l5(pc.gtype[v], st.fin_buf);
         }
         if (v == st.fault_node) {
-            st.site_good = out;                  
+            st.site_good = out;
             out = inject_fault_l5(out, st.fault_sa);  // 1 -> D for s-a-0, 0 -> D_BAR for s-a-1
         }
         st.val[v] = out;
     }
 }
  
-
+ 
 // Status checks
 static bool faultAtPO(const PodemCircuit& pc, const PodemState& st) {
     for (int p : pc.pos) {
@@ -212,10 +222,30 @@ static Status checkStatus(const PodemCircuit& pc, PodemState& st, vector<int>& d
     return Status::FAILURE;
 }
  
-
+ 
+// -df: order the D-frontier. The search tries gates in this order.
+static void orderDFrontier(const PodemCircuit& pc, vector<int>& df) {
+    switch (pc.df) {
+        case DfMode::BASE:   // node order
+            break;
+        case DfMode::NL:
+            stable_sort(df.begin(), df.end(), [&](int a, int b) { return pc.node_id[a] < pc.node_id[b]; });
+            break;
+        case DfMode::NH:
+            stable_sort(df.begin(), df.end(), [&](int a, int b) { return pc.node_id[a] > pc.node_id[b]; });
+            break;
+        case DfMode::LH:
+            stable_sort(df.begin(), df.end(), [&](int a, int b) { return pc.level[a] > pc.level[b]; });
+            break;
+        case DfMode::CC:   // std::sort keeps tie order identical to the Phase 3 PODEM command
+            sort(df.begin(), df.end(), [&](int a, int b) { return pc.co[a] < pc.co[b]; });
+            break;
+    }
+}
+ 
 // Returns false if no objective can be formed (treated as a dead branch).
 static bool objective(const PodemCircuit& pc, const PodemState& st,
-                      const vector<int>& dfrontier, int& obj_node, int& obj_val) {
+                      vector<int>& dfrontier, int& obj_node, int& obj_val) {
     // Activate the fault
     if (st.site_good == L5_X) {
         obj_node = st.fault_node;
@@ -223,12 +253,9 @@ static bool objective(const PodemCircuit& pc, const PodemState& st,
         return true;
     }
  
-    // Propagate
-    vector<int> order = dfrontier;
-    if (pc.heur)  // base: D-frontier in node order
-        sort(order.begin(), order.end(), [&](int a, int b) { return pc.co[a] < pc.co[b]; });
- 
-    for (int g : order) {
+    // Propagate through the first D-frontier gate (in -df order)
+    orderDFrontier(pc, dfrontier);
+    for (int g : dfrontier) {
         Logic5 nc = get_non_controlling_value(pc.gtype[g]);
         int want = (nc == L5_ONE) ? 1 : 0;   // XOR/XNOR have none, any known value works
         for (int u : pc.fanin[g]) {
@@ -242,7 +269,14 @@ static bool objective(const PodemCircuit& pc, const PodemState& st,
     return false;
 }
  
+static int ccOf(const PodemCircuit& pc, int u, int b) { return b ? pc.cc1[u] : pc.cc0[u]; }
+ 
 // Walk from the objective back to an unassigned PI through X nodes.
+// Which X input to follow depends on -jf:
+//   BASE     first X input in fanin order
+//   V0       X input with the lowest controllability for the value it needs
+//   CLASSIC  lowest when one controlling input is enough, highest when all
+//            inputs must be non-controlling (Phase 3 PODEM command)
 static void backtrace(const PodemCircuit& pc, const PodemState& st,
                       int obj_node, int obj_val, int& pi, int& pi_val) {
     int v = obj_node, val = obj_val;
@@ -251,30 +285,48 @@ static void backtrace(const PodemCircuit& pc, const PodemState& st,
         int t = pc.gtype[v];
         // atpg_types.h's parity helper doesn't count XNOR, so handle it here
         int inv = get_inversion_parity(t) | (t == G_XNOR ? 1 : 0);
-        int core = val ^ inv;       
+        int core = val ^ inv;
         int next = -1, next_val = core;
  
         if (t == G_XOR || t == G_XNOR) {
-            // Easiest X input; set it so the known inputs give the right parity (other X inputs are treated as 0 for now)
-            int parity = 0;
+            int parity = 0, num_x = 0;
             for (int u : pc.fanin[v]) {
                 if (st.val[u] != L5_X) parity ^= goodValue(st.val[u]);
+                else ++num_x;
             }
-            int best = SCOAP_INF + 1;
-            for (int u : pc.fanin[v]) {
-                if (st.val[u] != L5_X) continue;
-                int cost = min(pc.cc0[u], pc.cc1[u]);
-                if (cost < best) { best = cost; next = u; }
+            int forced = core ^ parity;   // value needed if the other X inputs end up 0
+            if (pc.jf != JfMode::V0 || num_x == 1) {
+                // BASE: first X input; CLASSIC: easiest X input (Phase 3);
+                // only one X input: the value is forced
+                int best = SCOAP_INF + 1;
+                for (int u : pc.fanin[v]) {
+                    if (st.val[u] != L5_X) continue;
+                    int cost = (pc.jf == JfMode::BASE) ? 0
+                             : (pc.jf == JfMode::CLASSIC) ? min(pc.cc0[u], pc.cc1[u])
+                             : ccOf(pc, u, forced);
+                    if (cost < best) { best = cost; next = u; }
+                }
+                next_val = forced;
+            } else {
+                // Several X inputs: the rest can still fix the parity, so pick the
+                // (input, value) pair that is easiest to control
+                int best = SCOAP_INF + 1;
+                for (int u : pc.fanin[v]) {
+                    if (st.val[u] != L5_X) continue;
+                    for (int b = 0; b < 2; ++b) {
+                        if (ccOf(pc, u, b) < best) { best = ccOf(pc, u, b); next = u; next_val = b; }
+                    }
+                }
             }
-            next_val = core ^ parity;
         } else if (get_controlling_value(t) != L5_X) {
             int c = (get_controlling_value(t) == L5_ONE) ? 1 : 0;
             bool need_one = (core == c);    // a single controlling input is enough
-            int best = need_one ? SCOAP_INF + 1 : -1;
+            bool pick_hardest = (pc.jf == JfMode::CLASSIC && !need_one);
+            int best = pick_hardest ? -1 : SCOAP_INF + 1;
             for (int u : pc.fanin[v]) {
                 if (st.val[u] != L5_X) continue;
-                int cost = core ? pc.cc1[u] : pc.cc0[u];
-                if (need_one ? cost < best : cost > best) { best = cost; next = u; }
+                int cost = (pc.jf == JfMode::BASE) ? 0 : ccOf(pc, u, core);
+                if (pick_hardest ? cost > best : cost < best) { best = cost; next = u; }
             }
             next_val = core;                // AND/OR core: input value = output value
         } else {
@@ -291,10 +343,17 @@ static void backtrace(const PodemCircuit& pc, const PodemState& st,
     pi = v;
     pi_val = val;
 }
-
+ 
+// Backtrack / time limits
+static bool hitLimit(PodemState& st) {
+    if (st.backtrack_limit > 0 && st.backtracks > st.backtrack_limit) st.aborted = true;
+    if (st.use_deadline && chrono::steady_clock::now() > st.deadline) st.aborted = true;
+    return st.aborted;
+}
+ 
 // PODEM decision tree
 static bool podemRecursive(const PodemCircuit& pc, PodemState& st) {
-    if (st.aborted) return false;
+    if (st.aborted || hitLimit(st)) return false;
  
     imply(pc, st);
     vector<int> dfrontier;
@@ -312,10 +371,8 @@ static bool podemRecursive(const PodemCircuit& pc, PodemState& st) {
     st.assign[pi] = pi_val ? L5_ONE : L5_ZERO;
     if (podemRecursive(pc, st)) return true;
  
-    if (++st.backtracks > BACKTRACK_LIMIT) {
-        st.aborted = true;
-        return false;
-    }
+    ++st.backtracks;
+    if (hitLimit(st)) return false;
  
     st.assign[pi] = pi_val ? L5_ZERO : L5_ONE;
     if (podemRecursive(pc, st)) return true;
@@ -324,10 +381,52 @@ static bool podemRecursive(const PodemCircuit& pc, PodemState& st) {
     return false;
 }
  
-
+ 
+// Solver entry point for TPG (no file I/O)
+AtpgResult run_podem(const Circuit& ckt, int target_node, int fault_val, const TpgOptions& opt) {
+    auto t0 = chrono::steady_clock::now();
+    AtpgResult res;
+    if (ckt.nodes.find(target_node) == ckt.nodes.end() || (fault_val != 0 && fault_val != 1)) {
+        cerr << "PODEM: invalid fault " << target_node << "@" << fault_val << "\n";
+        return res;
+    }
+ 
+    PodemCircuit pc;
+    pc.df = opt.df;
+    pc.jf = opt.jf;
+    if (!buildPodemCircuit(ckt, pc)) return res;
+    loadScoap(ckt, pc);
+ 
+    PodemState st;
+    for (int i = 0; i < pc.n; ++i) {
+        if (pc.node_id[i] == target_node) st.fault_node = i;
+    }
+    st.fault_sa = fault_val;
+    st.assign.assign(pc.n, L5_X);
+    st.val.assign(pc.n, L5_X);
+    st.visit_mark.assign(pc.n, 0);
+    st.backtrack_limit = opt.backtrack_limit;
+    if (opt.time_limit_ms > 0) {
+        st.use_deadline = true;
+        st.deadline = t0 + chrono::microseconds(static_cast<long long>(opt.time_limit_ms * 1000));
+    }
+ 
+    res.found = podemRecursive(pc, st);
+    res.aborted = !res.found && st.aborted;
+    res.backtracks = st.backtracks;
+    if (res.found) {
+        for (int p : pc.pis) res.pattern.push_back(st.assign[p]);
+    }
+    res.ms = chrono::duration<double, milli>(chrono::steady_clock::now() - t0).count();
+    return res;
+}
+ 
+ 
 // PODEM <node> <fault-value> <output-tp-file>
 // Writes one ternary test pattern (0/1/x over all PIs) that detects
 // <node> stuck-at <fault-value>, or an empty file if the fault is redundant.
+// heuristic = true: Phase 3 behavior (CO-ordered D-frontier, classic backtrace)
+// heuristic = false: base mode (node order, first X input)
 bool cmdPODEM(const Circuit& ckt, int target_node, int fault_val, const string& output_filename,
               bool heuristic) {
     if (ckt.nodes.empty()) {
@@ -343,34 +442,19 @@ bool cmdPODEM(const Circuit& ckt, int target_node, int fault_val, const string& 
         return false;
     }
  
-    PodemCircuit pc;
-    pc.heur = heuristic;
-    if (!buildPodemCircuit(ckt, pc)) return false;
-    loadScoap(ckt, pc);
+    TpgOptions opt;
+    opt.df = heuristic ? DfMode::CC : DfMode::BASE;
+    opt.jf = heuristic ? JfMode::CLASSIC : JfMode::BASE;
+    opt.backtrack_limit = 200000;
  
-    PodemState st;
-    for (int i = 0; i < pc.n; ++i) {
-        if (pc.node_id[i] == target_node) st.fault_node = i;
-    }
-    st.fault_sa = fault_val;
-    st.assign.assign(pc.n, L5_X);
-    st.val.assign(pc.n, L5_X);
-    st.visit_mark.assign(pc.n, 0);
- 
-    bool found = podemRecursive(pc, st);
- 
-    if (!found && st.aborted) {
+    AtpgResult res = run_podem(ckt, target_node, fault_val, opt);
+    if (res.aborted) {
         cerr << "Warning: PODEM aborted on " << target_node << "@" << fault_val
-             << " after " << BACKTRACK_LIMIT << " backtracks\n";
+             << " after " << res.backtracks << " backtracks\n";
     }
  
-    // Read the test off the PI assignments; unassigned PIs stay L5_X (written as x).
-    vector<Logic5> pattern;
-    if (found) {
-        for (int p : pc.pis) pattern.push_back(st.assign[p]);
-    }
- 
-    if (!write_atpg_tp_file(output_filename, ckt.pi_ids, pattern, found)) {
+    // Unassigned PIs stay L5_X (written as x). Redundant / aborted: empty file.
+    if (!write_atpg_tp_file(output_filename, ckt.pi_ids, res.pattern, res.found)) {
         cerr << "Error: Failed to write TP file: " << output_filename << "\n";
         return false;
     }

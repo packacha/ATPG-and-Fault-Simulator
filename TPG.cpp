@@ -1,9 +1,11 @@
-// TPG baseline:  TPG <DALG|PODEM> <output-tp-file>
+// TPG:  TPG [-fl <mode>] [-df <mode>] [-jf <mode>] [-bt <n>] [-tl <ms>] [-xf <0|1|r>]
+//           <DALG|PODEM> <output-tp-file>
 //
+
 // FL <- all single stuck-at faults (not yet detected), random target order
 // for each target f still in FL:
-//     tp <- ATPG(f); if none, count it and keep f in FL
-//     x -> 0
+//     tp <- ATPG(f); if none, count it (redundant or aborted) and keep f in FL
+//     fill x bits (-xf, default 0)
 //     DFs <- PFS(FL, tp); FL <- FL - DFs
 //     keep tp only if it detected at least one new fault
 
@@ -12,6 +14,8 @@
 #include <cstdio>
 #include <iostream>
 #include <set>
+#include <stdexcept>
+#include <string>
 #include "TPG.h"
 #include "commands.h"
 #include "io.h"
@@ -26,11 +30,74 @@ mt19937& tpg_rng() {
 
 void tpg_seed(unsigned seed) { tpg_rng().seed(seed); }
 
+// Value after a flag, lowercased; false if missing
+static bool flagValue(const vector<string>& args, size_t& i, string& v) {
+    if (i + 1 >= args.size()) {
+        cout << "TPG: " << args[i] << " requires a value\n";
+        return false;
+    }
+    v = args[++i];
+    transform(v.begin(), v.end(), v.begin(), ::tolower);
+    return true;
+}
+ 
+// Non-negative number after a flag
+static bool flagNumber(const vector<string>& args, size_t& i, double& num) {
+    string v;
+    if (!flagValue(args, i, v)) return false;
+    try {
+        size_t used = 0;
+        num = stod(v, &used);
+        if (used != v.size() || num < 0) throw invalid_argument(v);
+    } catch (...) {
+        cout << "TPG: " << args[i - 1] << " needs a non-negative number\n";
+        return false;
+    }
+    return true;
+}
+
 bool parseTpgArgs(const vector<string>& args, TpgOptions& o) {
     o = TpgOptions{};
     vector<string> positional;
 
     for (size_t i = 0; i < args.size(); ++i) {
+        string v;
+        double num;
+        if (args[i] == "-df") {
+            if (!flagValue(args, i, v)) return false;
+            if (v == "base") o.df = DfMode::BASE;
+            else if (v == "nl") o.df = DfMode::NL;
+            else if (v == "nh") o.df = DfMode::NH;
+            else if (v == "lh") o.df = DfMode::LH;
+            else if (v == "cc") o.df = DfMode::CC;
+            else { cout << "TPG: -df must be base, nl, nh, lh or cc\n"; return false; }
+            continue;
+        }
+        if (args[i] == "-jf") {
+            if (!flagValue(args, i, v)) return false;
+            if (v == "base") o.jf = JfMode::BASE;
+            else if (v == "v0" || v == "vo") o.jf = JfMode::V0;
+            else { cout << "TPG: -jf must be base or v0\n"; return false; }
+            continue;
+        }
+        if (args[i] == "-xf") {
+            if (!flagValue(args, i, v)) return false;
+            if (v == "0") o.xfill = XFill::ZERO;
+            else if (v == "1") o.xfill = XFill::ONE;
+            else if (v == "r") o.xfill = XFill::RANDOM;
+            else { cout << "TPG: -xf must be 0, 1 or r\n"; return false; }
+            continue;
+        }
+        if (args[i] == "-bt") {
+            if (!flagNumber(args, i, num)) return false;
+            o.backtrack_limit = static_cast<long>(num);
+            continue;
+        }
+        if (args[i] == "-tl") {
+            if (!flagNumber(args, i, num)) return false;
+            o.time_limit_ms = num;
+            continue;
+        }
         if (args[i] == "-fl") {
             if (i + 1 >= args.size()) {
                 cout << "TPG: -fl requires a mode (default|rfl|scoap_hard|scoap_easy|level_high|level_low)\n";
@@ -51,7 +118,9 @@ bool parseTpgArgs(const vector<string>& args, TpgOptions& o) {
     }
     
     if (positional.size() != 2) {
-        cout << "Usage: TPG [-fl <default|rfl|scoap_hard|scoap_easy|level_high|level_low>] <DALG|PODEM> <output-tp-file>\n";
+        cout << "Usage: TPG [-fl <default|rfl|scoap_hard|scoap_easy|level_high|level_low>]\n"
+                "           [-df <base|nl|nh|lh|cc>] [-jf <base|v0>] [-bt <n>] [-tl <ms>] [-xf <0|1|r>]\n"
+                "           <DALG|PODEM> <output-tp-file>\n";
         return false;
     }
     
@@ -63,6 +132,20 @@ bool parseTpgArgs(const vector<string>& args, TpgOptions& o) {
     }
     o.out_file = positional[1];
     return true;
+}
+
+// ATPG pattern -> binary test pattern (-xf: x bits become 0, 1 or random)
+static vector<int> fillXBits(const vector<Logic5>& pattern, XFill mode) {
+    vector<int> out;
+    out.reserve(pattern.size());
+    for (Logic5 v : pattern) {
+        if (v == L5_ONE || v == L5_D) out.push_back(1);
+        else if (v == L5_ZERO || v == L5_DBAR) out.push_back(0);
+        else if (mode == XFill::ONE) out.push_back(1);
+        else if (mode == XFill::RANDOM) out.push_back(static_cast<int>(tpg_rng()() & 1u));
+        else out.push_back(0);
+    }
+    return out;
 }
 
 bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
@@ -86,31 +169,27 @@ bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
 
     vector<vector<int>> tps;
     size_t detected = 0;
-    int no_pattern = 0, target_missed = 0;
+    int redundant = 0, aborted = 0, target_missed = 0;
+    long backtracks = 0;
 
     for (const Fault& f : order) {
         if (!fl.count(f)) continue;  // already detected
         string tag = to_string(f.node) + "@" + to_string(f.sa);
 
-        // ATPG writes one ternary pattern, or an empty file if it finds none
-        // base mode: no SCOAP / level ordering inside the ATPG
-        bool ok = (o.alg == "DALG") ? cmdDALG(ckt, f.node, f.sa, TP_TMP, false)
-                                    : cmdPODEM(ckt, f.node, f.sa, TP_TMP, false);
-        if (!ok) return fail(o.alg + " failed on " + tag);
-        vector<int> ids;
-        vector<vector<int>> pat;
-        if (!readTP(TP_TMP, ids, pat)) return fail("cannot read ATPG output for " + tag);
-        if (pat.empty()) {
-            ++no_pattern;  // untestable or aborted; f stays in FL
+        // ATPG with the -df / -jf / -bt / -tl settings in o
+        AtpgResult r = (o.alg == "DALG") ? run_dalg(ckt, f.node, f.sa, o)
+                                         : run_podem(ckt, f.node, f.sa, o);
+        backtracks += r.backtracks;
+        if (!r.found) {
+            if (r.aborted) ++aborted;    // gave up; f stays in FL
+            else ++redundant;            // proven untestable; f stays in FL
             continue;
         }
-        if (pat[0].size() != ids.size()) return fail("bad ATPG pattern for " + tag);
-
-        for (int& v : pat[0])
-            if (v == LOGIC_X) v = 0;
-
+        if (r.pattern.size() != ckt.pi_ids.size()) return fail("bad ATPG pattern for " + tag);
+        vector<int> tp = fillXBits(r.pattern, o.xfill);
+ 
         // PFS on the remaining faults
-        if (!writeTP(TP_TMP, ids, {pat[0]}) ||
+        if (!writeTP(TP_TMP, ckt.pi_ids, {tp}) ||
             !writeFL(FL_TMP, vector<Fault>(fl.begin(), fl.end())))
             return fail("cannot write temp files for " + tag);
         remove(DET_TMP.c_str());  // so a stale result is never read
@@ -125,7 +204,7 @@ bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
         size_t gain = 0;
         for (const Fault& d : det) gain += fl.erase(d);
         if (gain) {
-            tps.push_back(pat[0]);
+            tps.push_back(tp);
             detected += gain;
         }
     }
@@ -136,7 +215,8 @@ bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
     double secs = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
     cout << "TPG " << o.alg << ": " << tps.size() << " TPs, FC "
          << 100.0 * detected / order.size() << "% (" << detected << "/" << order.size()
-         << "), remaining " << fl.size() << ", no pattern " << no_pattern
+         << "), remaining " << fl.size() << ", redundant " << redundant
+         << ", aborted " << aborted << ", backtracks " << backtracks
          << ", target missed " << target_missed << ", " << secs << " s\n";
     return true;
 }
