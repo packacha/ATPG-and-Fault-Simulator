@@ -14,9 +14,11 @@ add_executable(simulator
     DFS.cpp
     PFS.cpp
     TPFC.cpp
+    DTPFC.cpp
     SCOAP.cpp
     DALG.cpp
     PODEM.cpp
     FAULT_ORDER.cpp
+    RTP.cpp
     TPG.cpp
 )

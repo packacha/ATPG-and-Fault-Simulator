@@ -20,6 +20,14 @@ struct TpgOptions {
     std::string out_file;               // output test-pattern file
     std::string fl_order = "default";   // default | rfl | scoap_hard | scoap_easy | level_high | level_low
 
+    // Random test patterns before ATPG (see RTP.h). FC values are in percent.
+    int rtp = 0;                        // -rtp v0..v4, 0 = off
+    double rtp_tfc = 80;                // -tfc, v1 target FC
+    double rtp_dfc = 0.1;               // -dfc, v2-v4 minimum FC improvement
+    int rtp_k = 10;                     // -k, v3/v4 window
+    int rtp_q = 5;                      // -q, v4 candidates per pattern
+    int rtp_max = 1000;                 // -rmax, safety limit on random rounds
+
     DfMode df = DfMode::BASE;
     JfMode jf = JfMode::BASE;
     XFill xfill = XFill::ZERO;
@@ -31,10 +39,10 @@ struct TpgOptions {
 // Returns false (and prints why) on a bad command.
 bool parseTpgArgs(const std::vector<std::string>& args, TpgOptions& opts);
 
-// Runs TPG on the loaded circuit and writes the test patterns to opts.out_file.
+// Runs TPG on the loaded circuit and writes the test patterns to opts.out_file
 bool cmdTPG(Circuit& ckt, const TpgOptions& opts);
 
-// One random generator for TPG, seeded from ./simulator <seed> (default 658).
+// One random generator for TPG, seeded from ./simulator <seed> (default 658)
 std::mt19937& tpg_rng();
 void tpg_seed(unsigned seed);
 

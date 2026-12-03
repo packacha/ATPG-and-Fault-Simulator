@@ -19,8 +19,14 @@ bool cmdDFS(Circuit& ckt, const std::string& tpFile, const std::string& outFile)
 
 bool cmdPFS(Circuit& ckt, const std::string& tpFile, const std::string& flFile,
             const std::string& outFile);
+// PFS without file I/O (used by TPG and DTPFC)
+std::vector<Fault> pfsDetect(const Circuit& ckt, const std::vector<int>& tp_ids,
+                             const std::vector<std::vector<int>>& pats,
+                             const std::vector<Fault>& target_faults);
 bool cmdTPFC(Circuit& ckt, int count, int freq, const std::string& tpFile,
              const std::string& reportFile);
+// TPFC report for the patterns in tpFile, over all single stuck-at faults
+bool cmdDTPFC(Circuit& ckt, const std::string& tpFile, int freq, const std::string& reportFile);
 
 // Compute SCOAP metrics in-memory so DALG and PODEM can also call it for heuristics
 std::vector<ScoapMetrics> compute_scoap(const Circuit& ckt);

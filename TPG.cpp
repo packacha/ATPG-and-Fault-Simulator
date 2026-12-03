@@ -1,8 +1,10 @@
 // TPG:  TPG [-fl <mode>] [-df <mode>] [-jf <mode>] [-bt <n>] [-tl <ms>] [-xf <0|1|r>]
+//           [-rtp <v0..v4>] [-tfc <%>] [-dfc <%>] [-k <n>] [-q <n>] [-rmax <n>]
 //           <DALG|PODEM> <output-tp-file>
 //
 
 // FL <- all single stuck-at faults (not yet detected), random target order
+// -rtp: random patterns first (RTP.cpp), dropping detected faults
 // for each target f still in FL:
 //     tp <- ATPG(f); if none, count it (redundant or aborted) and keep f in FL
 //     fill x bits (-xf, default 0)
@@ -11,7 +13,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -20,6 +21,7 @@
 #include "commands.h"
 #include "io.h"
 #include "FAULT_ORDER.h"
+#include "RTP.h"
 
 using namespace std;
 
@@ -53,6 +55,18 @@ static bool flagNumber(const vector<string>& args, size_t& i, double& num) {
         cout << "TPG: " << args[i - 1] << " needs a non-negative number\n";
         return false;
     }
+    return true;
+}
+
+// Positive integer after a flag
+static bool flagCount(const vector<string>& args, size_t& i, int& n) {
+    double num;
+    if (!flagNumber(args, i, num)) return false;
+    if (!(num >= 1 && num <= 1e9) || num != static_cast<int>(num)) {
+        cout << "TPG: " << args[i - 1] << " needs a positive integer\n";
+        return false;
+    }
+    n = static_cast<int>(num);
     return true;
 }
 
@@ -98,6 +112,27 @@ bool parseTpgArgs(const vector<string>& args, TpgOptions& o) {
             o.time_limit_ms = num;
             continue;
         }
+        if (args[i] == "-rtp") {
+            if (!flagValue(args, i, v)) return false;
+            if (v.size() != 2 || v[0] != 'v' || v[1] < '0' || v[1] > '4') {
+                cout << "TPG: -rtp must be v0, v1, v2, v3 or v4\n";
+                return false;
+            }
+            o.rtp = v[1] - '0';
+            continue;
+        }
+        if (args[i] == "-tfc" || args[i] == "-dfc") {
+            bool target = (args[i] == "-tfc");
+            if (!flagNumber(args, i, num)) return false;
+            if (!(num <= 100)) { cout << "TPG: " << args[i - 1] << " must be 0 to 100\n"; return false; }
+            (target ? o.rtp_tfc : o.rtp_dfc) = num;
+            continue;
+        }
+        if (args[i] == "-k" || args[i] == "-q" || args[i] == "-rmax") {
+            int& n = (args[i] == "-k") ? o.rtp_k : (args[i] == "-q") ? o.rtp_q : o.rtp_max;
+            if (!flagCount(args, i, n)) return false;
+            continue;
+        }
         if (args[i] == "-fl") {
             if (i + 1 >= args.size()) {
                 cout << "TPG: -fl requires a mode (default|rfl|scoap_hard|scoap_easy|level_high|level_low)\n";
@@ -120,6 +155,7 @@ bool parseTpgArgs(const vector<string>& args, TpgOptions& o) {
     if (positional.size() != 2) {
         cout << "Usage: TPG [-fl <default|rfl|scoap_hard|scoap_easy|level_high|level_low>]\n"
                 "           [-df <base|nl|nh|lh|cc>] [-jf <base|v0>] [-bt <n>] [-tl <ms>] [-xf <0|1|r>]\n"
+                "           [-rtp <v0|v1|v2|v3|v4>] [-tfc <%>] [-dfc <%>] [-k <n>] [-q <n>] [-rmax <n>]\n"
                 "           <DALG|PODEM> <output-tp-file>\n";
         return false;
     }
@@ -149,15 +185,8 @@ static vector<int> fillXBits(const vector<Logic5>& pattern, XFill mode) {
 }
 
 bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
-    const string TP_TMP = "tpg_tmp.tp", FL_TMP = "tpg_tmp.fl", DET_TMP = "tpg_tmp_det.fl";
-    auto cleanup = [&]() {
-        remove(TP_TMP.c_str());
-        remove(FL_TMP.c_str());
-        remove(DET_TMP.c_str());
-    };
     auto fail = [&](const string& msg) {
         cerr << "TPG: " << msg << "\n";
-        cleanup();
         return false;
     };
     if (ckt.node_ids.empty()) return fail("no circuit loaded");
@@ -168,9 +197,15 @@ bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
     set<Fault> fl(order.begin(), order.end());
 
     vector<vector<int>> tps;
-    size_t detected = 0;
     int redundant = 0, aborted = 0, target_missed = 0;
     long backtracks = 0;
+
+    auto seconds = [&]() { return chrono::duration<double>(chrono::steady_clock::now() - t0).count(); };
+    if (o.rtp) {
+        runRTP(ckt, o, fl, tps);
+        cout << "RTP v" << o.rtp << ": " << tps.size() << " TPs, FC "
+             << 100.0 * (order.size() - fl.size()) / order.size() << "%, " << seconds() << " s\n";
+    }
 
     for (const Fault& f : order) {
         if (!fl.count(f)) continue;  // already detected
@@ -189,34 +224,23 @@ bool cmdTPG(Circuit& ckt, const TpgOptions& o) {
         vector<int> tp = fillXBits(r.pattern, o.xfill);
  
         // PFS on the remaining faults
-        if (!writeTP(TP_TMP, ckt.pi_ids, {tp}) ||
-            !writeFL(FL_TMP, vector<Fault>(fl.begin(), fl.end())))
-            return fail("cannot write temp files for " + tag);
-        remove(DET_TMP.c_str());  // so a stale result is never read
-        vector<Fault> det;
-        if (!cmdPFS(ckt, TP_TMP, FL_TMP, DET_TMP) || !readFL(DET_TMP, det))
-            return fail("PFS failed for " + tag);
+        vector<Fault> det = pfsDetect(ckt, ckt.pi_ids, {tp}, vector<Fault>(fl.begin(), fl.end()));
 
         if (find(det.begin(), det.end(), f) == det.end()) {
             ++target_missed;
             cerr << "TPG: warning: pattern for " << tag << " does not detect it\n";
         }
-        size_t gain = 0;
-        for (const Fault& d : det) gain += fl.erase(d);
-        if (gain) {
-            tps.push_back(tp);
-            detected += gain;
-        }
+        for (const Fault& d : det) fl.erase(d);
+        if (!det.empty()) tps.push_back(tp);
     }
-    cleanup();
 
     if (!writeTP(o.out_file, ckt.pi_ids, tps)) return fail("cannot write " + o.out_file);
 
-    double secs = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
+    size_t detected = order.size() - fl.size();
     cout << "TPG " << o.alg << ": " << tps.size() << " TPs, FC "
          << 100.0 * detected / order.size() << "% (" << detected << "/" << order.size()
          << "), remaining " << fl.size() << ", redundant " << redundant
          << ", aborted " << aborted << ", backtracks " << backtracks
-         << ", target missed " << target_missed << ", " << secs << " s\n";
+         << ", target missed " << target_missed << ", " << seconds() << " s\n";
     return true;
 }

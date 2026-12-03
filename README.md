@@ -18,38 +18,69 @@ make
 ```
 ./simulator [seed]
 ```
-`seed` defaults to 658. It sets TPG's random target-fault order
+`seed` (default 658) sets all random choices. To reproduce or compare results, restart `./simulator [seed]` before each `TPG` run.
 
-## TPG Baseline Command Usage
+## TPG
 ```
-TPG <DALG/PODEM> <output-tp-file>
+TPG [options] <DALG/PODEM> <output-tp-file>
 ```
-- Processes faults in random order, skipping detected ones; uses base DALG/PODEM without SCOAP/level ordering
-- Fills X with 0 and uses PFS fault dropping; saves only patterns detecting new faults
-- Keeps faults when ATPG finds no pattern
-- Reports FC, remaining faults, no-pattern calls, missed targets and runtime
+Options can be combined in any order. Without options, `TPG` runs the baseline: random fault order, base DALG/PODEM, X filled with 0, and PFS fault dropping. Only patterns that detect new faults are saved.
 
-Standalone DALG/PODEM commands retain Phase 3 behavior
+It prints the number of patterns, FC, remaining/redundant/aborted faults, backtracks, missed targets and runtime. Redundant = no pattern exists; aborted = search limit reached. FC is over all single stuck-at faults, in percent.
 
+Example (baseline, then several options together):
 ```
-./simulator 658
 READ ../ckts/c17.ckt
-TPG PODEM c17_podem.tp
+TPG PODEM c17_base.tp
+TPG -rtp v4 -fl scoap_hard -df cc -jf v0 PODEM c17_all.tp
 QUIT
 ```
 
-### Fault Ordering Options (`-fl`)
-Controls the target fault selection order in `TPG`:
-- `default` (default when `-fl` is omitted): Uniform random order using the simulator RNG seed.
-- `rfl`: **Fault Order 1** — Prioritizes collapsed RFL checkpoint faults (Primary Inputs and Fanout Branches) first, followed by remaining internal faults.
-- `scoap_hard`: **Fault Order 2a** — Orders target faults in descending order of SCOAP detection cost (`CC1 + CO` for s-a-0, `CC0 + CO` for s-a-1).
-- `scoap_easy`: **Fault Order 2b** — Orders target faults in ascending order of SCOAP detection cost.
-- `level_high` / `level_low`: **Fault Order 2c** — Orders target faults by descending (PO-first) or ascending (PI-first) topological level.
+### Fault Order, D-Frontier, J-Frontier, Limits and X Filling
+| Option | Values (default first) |
+|---|---|
+| `-fl` fault order | `default`: random<br>`rfl` (Fault Order 1): checkpoint faults (PIs and fanout branches) first, then the rest<br>`scoap_hard` / `scoap_easy` (Fault Order 2a): highest / lowest SCOAP cost first; cost = CC1+CO for s-a-0, CC0+CO for s-a-1<br>`level_high` / `level_low` (Fault Order 2b): highest (near POs) / lowest (near PIs) level first<br>Ties are in random order |
+| `-df` D-frontier order | `base`: circuit file order<br>`nl` / `nh`: lowest / highest node ID first<br>`lh`: highest level first (near POs)<br>`cc`: lowest SCOAP observability (CO) first |
+| `-jf` gate input order (DALG justification, PODEM backtrace) | `base`: fanin order<br>`v0`: lowest SCOAP controllability (CC0/CC1) for the needed value first; for XOR/XNOR, the easiest input and value |
+| `-bt <n>` | maximum backtracks per fault (default 10000), 0 = unlimited |
+| `-tl <ms>` | time limit per fault (default 0 = unlimited); results depend on machine speed |
+| `-xf` X fill | `0`, `1`, or `r` (random) |
 
-Example:
-```text
+Use the same `-bt` and `-xf` in every run of a comparison.
+
+```
 TPG -fl rfl PODEM output.tp
-TPG -fl scoap_hard PODEM output.tp
+TPG -fl level_high PODEM output.tp
+TPG -df lh -jf v0 DALG output.tp
+TPG -bt 1000 -xf r PODEM output.tp
+```
+
+### Random Patterns Before ATPG (`-rtp`)
+| Mode | Stops when | Parameters (default) |
+|---|---|---|
+| `v0` (default) | no random patterns | |
+| `v1` | FC reaches the target | `-tfc` (80) |
+| `v2` | one pattern improves FC by less than `-dfc` | `-dfc` (0.1; 0.02 works best) |
+| `v3` | average improvement of the last `-k` patterns is less than `-dfc` | `-k` (10), `-dfc` (0.1) |
+| `v4` | same as `v3`; each pattern is the best of `-q` random candidates | `-q` (5), `-k` (10), `-dfc` (0.1) |
+
+`-rmax` (1000) limits the number of random rounds. `v4` drops patterns that detect no new fault.
+```
+TPG -rtp v1 -tfc 80 PODEM output.tp
+TPG -rtp v2 -dfc 0.02 PODEM output.tp
+TPG -rtp v3 -k 10 -dfc 0.1 PODEM output.tp
+TPG -rtp v4 -q 5 -k 10 -dfc 0.1 PODEM output.tp
+```
+
+## DTPFC
+```
+DTPFC <tp-file> <freq> <report-file>
+```
+Reports the fault coverage of an existing binary pattern file every `freq` patterns and after the last one, one FC value (%) per line. The last line matches the FC printed by `TPG`.
+```
+READ ../ckts/c17.ckt
+DTPFC c17_base.tp 2 c17_report.csv
+QUIT
 ```
 
 ## Testing

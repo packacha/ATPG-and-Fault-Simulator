@@ -102,20 +102,9 @@ static vector<int> getStrictTopologicalOrder(const Circuit& ckt) {
     return topo_order;
 }
 
-bool cmdPFS(Circuit& ckt, const string& tpFile, const string& flFile, const string& outFile) {
-    vector<int> tp_ids;
-    vector<vector<int>> pats;
-    if (!readTP(tpFile, tp_ids, pats)) {
-        cerr << "Error: Failed to read TP file: " << tpFile << "\n";
-        return false;
-    }
-
-    vector<Fault> target_faults;
-    if (!readFL(flFile, target_faults)) {
-        cerr << "Error: Failed to read FL file: " << flFile << "\n";
-        return false;
-    }
-
+// PFS without file I/O: faults of target_faults detected by any pattern
+vector<Fault> pfsDetect(const Circuit& ckt, const vector<int>& tp_ids,
+                        const vector<vector<int>>& pats, const vector<Fault>& target_faults) {
     const vector<int> topo_order = getStrictTopologicalOrder(ckt);
 
     const size_t W = sizeof(BitWord) * 8;
@@ -217,6 +206,25 @@ bool cmdPFS(Circuit& ckt, const string& tpFile, const string& flFile, const stri
             }
         }
     }
+
+    return detected_faults;
+}
+
+bool cmdPFS(Circuit& ckt, const string& tpFile, const string& flFile, const string& outFile) {
+    vector<int> tp_ids;
+    vector<vector<int>> pats;
+    if (!readTP(tpFile, tp_ids, pats)) {
+        cerr << "Error: Failed to read TP file: " << tpFile << "\n";
+        return false;
+    }
+
+    vector<Fault> target_faults;
+    if (!readFL(flFile, target_faults)) {
+        cerr << "Error: Failed to read FL file: " << flFile << "\n";
+        return false;
+    }
+
+    vector<Fault> detected_faults = pfsDetect(ckt, tp_ids, pats, target_faults);
 
     if (!outFile.empty() && !writeFL(outFile, detected_faults)) {
         cerr << "Error: Failed to write FL file: " << outFile << "\n";

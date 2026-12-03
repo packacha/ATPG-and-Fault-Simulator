@@ -193,18 +193,12 @@ void Circuit::levelize() {
             if (unresolved_fanins[downstream_id] == 0) {
                 Node& child = nodes[downstream_id];
                 
-                if (child.node_type == NodeType::FB) {
-                    // Fanout branches are zero-delay connections: share trunk level
-                    int parent_id = child.fanin_ids.front();
-                    child.level = nodes[parent_id].level;
-                } else {
-                    // Logic gates: level = max(fanin levels) + 1
-                    int max_in_lvl = 0;
-                    for (int in_id : child.fanin_ids) {
-                        max_in_lvl = std::max(max_in_lvl, nodes[in_id].level);
-                    }
-                    child.level = max_in_lvl + 1;
+                // Gates and fanout branches: level = max(fanin levels) + 1
+                int max_in_lvl = 0;
+                for (int in_id : child.fanin_ids) {
+                    max_in_lvl = std::max(max_in_lvl, nodes[in_id].level);
                 }
+                child.level = max_in_lvl + 1;
 
                 q.push(downstream_id);
             }
