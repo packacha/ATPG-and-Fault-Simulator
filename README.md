@@ -24,7 +24,7 @@ make
 ```
 TPG [options] <DALG/PODEM> <output-tp-file>
 ```
-Options can be combined in any order. Without options, `TPG` runs the baseline: random fault order, base DALG/PODEM, X filled with 0, and PFS fault dropping. Only patterns that detect new faults are saved.
+Run `./simulator` from `build/` and `READ` a circuit first. Options can be combined in any order. Without options, `TPG` runs the baseline: random fault order, base DALG/PODEM, X filled with 0, and PFS fault dropping. Only patterns that detect new faults are saved.
 
 It prints the number of patterns, FC, remaining/redundant/aborted faults, backtracks, missed targets and runtime. Redundant = no pattern exists; aborted = search limit reached. FC is over all single stuck-at faults, in percent.
 
@@ -79,6 +79,7 @@ DTPFC <tp-file> <freq> <report-file>
 Reports the fault coverage of an existing binary pattern file every `freq` patterns and after the last one, one FC value (%) per line. The last line matches the FC printed by `TPG`.
 ```
 READ ../ckts/c17.ckt
+TPG PODEM c17_base.tp
 DTPFC c17_base.tp 2 c17_report.csv
 QUIT
 ```
