@@ -60,7 +60,7 @@ TPG -bt 1000 -xf r PODEM output.tp
 |---|---|---|
 | `v0` (default) | no random patterns | |
 | `v1` | FC reaches the target | `-tfc` (80) |
-| `v2` | one pattern improves FC by less than `-dfc` | `-dfc` (0.1; 0.02 works best) |
+| `v2` | one pattern improves FC by less than `-dfc` | `-dfc` (0.1; 0.02 recommended) |
 | `v3` | average improvement of the last `-k` patterns is less than `-dfc` | `-k` (10), `-dfc` (0.1) |
 | `v4` | same as `v3`; each pattern is the best of `-q` random candidates | `-q` (5), `-k` (10), `-dfc` (0.1) |
 
