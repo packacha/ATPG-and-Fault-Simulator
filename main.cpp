@@ -65,6 +65,8 @@ int main(int argc, char* argv[]) {
 
         if (cmd == "QUIT") break;
         if (cmd == "DLAG") cmd = "DALG";  // spelling used in the Phase 3 spec
+        // Phase 4 spec writes "TPFC <tp-fname> <freq> <report>" (3 args) for the pattern-file version
+        if (cmd == "TPFC" && args.size() == 3) cmd = "DTPFC";
         auto need = arg_count.find(cmd);
         if (need != arg_count.end() && args.size() < need->second) {
             cout << cmd << " needs " << need->second << " argument(s), see HELP\n";

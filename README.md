@@ -39,7 +39,7 @@ QUIT
 ### Fault Order, D-Frontier, J-Frontier, Limits and X Filling
 | Option | Values (default first) |
 |---|---|
-| `-fl` fault order | `default`: random<br>`rfl` (Fault Order 1): checkpoint faults (PIs and fanout branches) first, then the rest<br>`scoap_hard` / `scoap_easy` (Fault Order 2a): highest / lowest SCOAP cost first; cost = CC1+CO for s-a-0, CC0+CO for s-a-1<br>`level_high` / `level_low` (Fault Order 2b): highest (near POs) / lowest (near PIs) level first<br>Ties are in random order |
+| `-fl` fault order | `default`: random<br>`rfl` (Fault Order 1): checkpoint faults (PIs and fanout branches) first, then the rest<br>`scoap_hard` / `scoap_easy` (Fault Order 2a): highest / lowest SCOAP cost first; cost = CC1+CO for s-a-0, CC0+CO for s-a-1<br>`level_high` / `level_low` (Fault Order 2b): highest (near POs) / lowest (near PIs) level first |
 | `-df` D-frontier order | `base`: circuit file order<br>`nl` / `nh`: lowest / highest node ID first<br>`lh`: highest level first (near POs)<br>`cc`: lowest SCOAP observability (CO) first |
 | `-jf` gate input order (DALG justification, PODEM backtrace) | `base`: fanin order<br>`v0`: lowest SCOAP controllability (CC0/CC1) for the needed value first; for XOR/XNOR, the easiest input and value |
 | `-bt <n>` | maximum backtracks per fault (default 10000), 0 = unlimited |
@@ -47,6 +47,13 @@ QUIT
 | `-xf` X fill | `0`, `1`, or `r` (random) |
 
 Use the same `-bt` and `-xf` in every run of a comparison.
+
+Details of `-fl`:
+- Every fault order uses the simulator seed, so the same seed gives the same order.
+- `default`: all single stuck-at faults in a uniformly random order.
+- `rfl`: the checkpoint group and the remaining group are each shuffled randomly; the checkpoint group goes first.
+- `scoap_*` and `level_*`: faults with equal cost / level are ordered randomly.
+- Faults detected earlier by PFS (or by `-rtp`) are skipped when their turn comes.
 
 ```
 TPG -fl rfl PODEM output.tp
@@ -75,6 +82,7 @@ TPG -rtp v4 -q 5 -k 10 -dfc 0.1 PODEM output.tp
 ## DTPFC
 ```
 DTPFC <tp-file> <freq> <report-file>
+TPFC <tp-file> <freq> <report-file>    # Use only when TPFC runs with 3 parameters
 ```
 Reports the fault coverage of an existing binary pattern file every `freq` patterns and after the last one, one FC value (%) per line. The last line matches the FC printed by `TPG`.
 ```
@@ -84,7 +92,17 @@ DTPFC c17_base.tp 2 c17_report.csv
 QUIT
 ```
 
+## Experiment Scripts
+Run from the project root after building (`build/simulator` must exist). Results go to `exp_results/`.
+```
+./run_fault_order_exp.sh        # -fl default / rfl / scoap_hard / level_high with PODEM on c1355, c1908, c3540, c5315, c6288
+python3 run_dfs_pfs_exp.py      # DFS vs PFS runtime and FC for 1 to 2000 random patterns on c1908, c3540, c5315, c6288
+```
+
 ## Testing
+The provided tests below cover the Phase 0-3 commands only; they do not test `TPG` or `DTPFC`.
+To check those, run the `DTPFC` example above and compare the last report line with the FC printed by `TPG`.
+
 You can test your code with simple test cases provided for you. 
 ```
 python3 test_main.py --func atpg -alg dalg 
