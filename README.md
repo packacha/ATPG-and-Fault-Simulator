@@ -1,3 +1,58 @@
+# ATPG & Fault Simulator (C++)
+
+A C++ tool for testing digital circuits. It simulates logic and faults, generates test patterns automatically with the D-algorithm and PODEM, and builds full test sets for the ISCAS-85 benchmark circuits. Built over four phases as a 3-person team project.
+
+*USC EE658 (Diagnosis and Design of Reliable Digital Systems), Fall 2026 · Team: Parker Chang, Yu-Hsuan Chang, Wan-Ying (Kevelyn) Lin*
+
+## What it does
+
+| Command | Function |
+|---|---|
+| `READ`, `LEV`, `PC` | Parse a `.ckt` netlist and levelize it |
+| `LOGICSIM` | Event-driven logic simulation |
+| `RFL` | Reduced (checkpoint) fault list: stuck-at faults on PIs and fanout branches |
+| `DFS` / `PFS` | Deductive fault simulation, and parallel fault simulation (64 machines per word) |
+| `RTPG`, `TPFC`, `DTPFC` | Random pattern generation, and fault coverage of a pattern set |
+| `SCOAP` | Controllability and observability measures |
+| `DALG` / `PODEM` | Single-fault ATPG: D-algorithm and PODEM, 5-valued logic |
+| `TPG` | Full test-set generation: ATPG plus fault dropping, random-pattern pre-phase, and heuristics |
+
+## Results (ISCAS-85, PODEM, seed 658)
+
+**Baseline test generation**
+
+| Circuit | Patterns | Fault coverage | Runtime |
+|---|---|---|---|
+| c1355 | 113 | 99.70% | 3.0 s |
+| c1908 | 175 | 99.71% | 2.2 s |
+| c3540 | 330 | 96.38% | 53.8 s |
+| c5315 | 777 | 99.42% | 15.9 s |
+| c6288 | 159 | 99.46% | 7.2 s |
+
+Coverage was checked independently by re-simulating each pattern file (`DTPFC`), and it matches on every circuit.
+
+**Heuristics (5-circuit totals vs. baseline, same fault coverage)**
+
+| Heuristic | Patterns | Note |
+|---|---|---|
+| Random patterns first, keep best of 5 (`-rtp v4`) | **−53.0%** (1554 → 731) | biggest overall reduction |
+| D-frontier: highest node first (`-df nh`) | −10.6% | c6288: 159 → 39 patterns |
+| Justification by lowest SCOAP controllability (`-jf v0`) | −5.5% | PODEM aborts 120 → 109; c1355 aborts halved |
+| Checkpoint faults first (`-fl rfl`) | −3.0% | |
+
+**Key finding:** the same SCOAP-guided heuristics that help PODEM hurt the D-algorithm on c6288, a 16×16 multiplier. Its aborts went from 0 to 63–168, because reconvergent fanout breaks SCOAP's assumption that inputs are independent. PODEM decides only on primary inputs, so it isn't affected.
+
+## My contribution
+
+- **Phase 1:** the logic simulation engine (`LOGICSIM`)
+- **Phase 2:** the reduced fault list (`RFL`) and deductive fault simulation (`DFS`), plus testing and Valgrind memory checks
+- **Phase 3:** PODEM
+- **Phase 4:** the D-algorithm and PODEM ATPG engines (`DALG.cpp`, `PODEM.cpp`), the D-frontier ordering heuristics (`-df nl/nh/lh/cc`), and SCOAP-guided justification (`-jf v0`)
+
+Yu-Hsuan Chang built the TPG baseline, DTPFC and the random-pattern variants (`-rtp v1–v4`). Wan-Ying Lin built fault ordering (`-fl`), the DFS vs. PFS comparison, and the test-compaction design.
+
+---
+
 # Phase-4: Test Pattern Generation 
 
 ## Description
